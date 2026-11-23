@@ -206,7 +206,7 @@ async function render(){
     if(day!==cur)return;
     if(cp){
       plan=cp.today.concat(cp.pending);
-      $("navl").textContent=cp.finished?"Cycle complete ✓ · a new mix starts tomorrow":`${cp.today.length} today · ${cp.pending.length} pending · cycle ${cp.done}/${cp.total}`;
+      $("navl").textContent=cp.finished?"Cycle complete ✓ · a new mix starts tomorrow":`${cp.today.length} today · ${cp.pending.length} pending · cycle ${cp.done}/${cp.total}${cp.balance?` · ${cp.balance} to balance`:""}`;
     }else{                                                                  // old date-based plan (before the first cycle, or SQL not run yet)
       plan=await planFor(day);
       if(day!==cur)return;
@@ -242,7 +242,7 @@ async function render(){
     const info=l?(lw?`Last time: ${lw} kg · ${md(l.day)}`:`Last time: ${lr} reps · ${md(l.day)}`)+(hint?` · Suggested ${hint}`:""):(hint?`Suggested: ${hint}`:(e.default_weight?`Suggested start: ${e.default_weight} kg`:"First time. Pick a comfortable weight"));
     return `<div class="card"><div class="eh" data-id="${e.id}" role="button" tabindex="0">
       <div class="thumb">${pic(e)}</div>
-      <div><h3>${esc(e.name)}</h3><div class="meta" style="margin:2px 0 0">${GN[e.muscle_group]} · ${e.type} · ${e.sets} × ${esc(e.reps)}${e.carried?" · carried over":""}${PLAN&&e.video_url?" · ▶ video":""}</div></div><span class="chev">›</span></div>
+      <div><h3>${esc(e.name)}</h3><div class="meta" style="margin:2px 0 0">${GN[e.muscle_group]} · ${e.type} · ${e.sets} × ${esc(e.reps)}${e.carried?" · carried over":""}${e.balance?" · extra day to balance":""}${PLAN&&e.video_url?" · ▶ video":""}</div></div><span class="chev">›</span></div>
       <div class="meta">${info}</div>
       <div class="timer" data-t="${e.id}"><button class="tb go" data-a="go">Start</button><button class="tb" data-a="pause" disabled>Pause</button></div>
       <div class="lbl"><span></span><span>Weight (kg)</span><span>Reps</span></div>${rows}</div>`;
