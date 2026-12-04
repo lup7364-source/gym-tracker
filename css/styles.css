@@ -122,3 +122,4 @@ input[type=date]::-webkit-date-and-time-value{text-align:left}
 .pendhead .chev{font-style:normal;transition:transform .2s}.pendhead.open .chev{transform:rotate(90deg)}
 .pendbadge{background:var(--red);color:#fff;min-width:26px;height:26px;border-radius:13px;display:inline-grid;place-items:center;font-size:14px;padding:0 8px}
 #pendlist{margin-top:12px}
+#rsel{margin-top:12px}.seg .lock{opacity:.45}

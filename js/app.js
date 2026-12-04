@@ -124,7 +124,7 @@ function pickRoutine(day,logs){
   const w=PLAN.weekdays[new Date(day+"T12:00:00").getDay()];
   return w===undefined?null:w;
 }
-$("dpick").addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;PICK[cur]=+b.dataset.i;TM={};render()});
+$("dpick").addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;if(!(typeof dayPick2==="function"&&dayPick2(+b.dataset.i)))PICK[cur]=+b.dataset.i;TM={};render()});
 
 /* ---------- Session ---------- */
 async function init(){
@@ -172,6 +172,7 @@ async function enter(u){
   }
   PLAN=pn?PLANS[pn]:null;applyTheme();buildCardioKinds();
   if(!(await loadEx())){$("list").innerHTML='<p class="mute">Couldn’t load exercises. Did you run setup.sql?</p>';return}
+  if(typeof loadMode==="function")await loadMode();
   cur=iso(new Date());render();checkBW();
 }
 
@@ -190,7 +191,7 @@ async function render(){
   $("title").textContent=day===today?"Today":d.toLocaleDateString("en-US",{weekday:"long"});
   $("sub").textContent=d.toLocaleDateString("en-US",{month:"long",day:"numeric"});
   let dayLogs=null;
-  $("pendWrap").classList.add("hide");
+  $("pendWrap").classList.add("hide");$("rsel").classList.add("hide");
   if(PLAN){
     const r0=await db.from("sets").select("*").eq("day",day);
     if(day!==cur)return;
@@ -200,12 +201,17 @@ async function render(){
     $("dpick").innerHTML=PLAN.days.map((x,i)=>`<button data-i="${i}" class="${i===ri?"on":""}">Day ${i+1}</button>`).join("");
     $("dpick").classList.remove("hide");
     $("navl").textContent=ri===null?"Rest day":`${PLAN.days[ri].title} · ${PLAN.days[ri].time}`;
+  }else if(typeof routine2Active==="function"&&routine2Active()){        // Routine 2 (js/routines.js)
+    const r2=await planRoutine2(day);
+    if(day!==cur)return;
+    plan=r2.plan;$("navl").textContent=r2.label;
   }else{
     $("dpick").classList.add("hide");
     const cp=typeof planCycle==="function"?await planCycle(day):null;     // cycle-based plan (js/cycle.js)
     if(day!==cur)return;
     if(cp){
       plan=cp.today.concat(cp.pending);
+      if(typeof routine1Info==="function")routine1Info(cp);
       $("navl").textContent=cp.finished?"Cycle complete ✓ · a new mix starts tomorrow":`${cp.today.length} today · ${cp.pending.length} pending · cycle ${cp.done}/${cp.total}${cp.balance?` · ${cp.balance} to balance`:""}`;
     }else{                                                                  // old date-based plan (before the first cycle, or SQL not run yet)
       plan=await planFor(day);
@@ -214,7 +220,7 @@ async function render(){
     }
   }
   $("list").innerHTML="";$("saveWrap").classList.add("hide");
-  if(!plan.length){$("list").innerHTML=PLAN?'<div class="rest"><h2>Rest day</h2><p class="mute">Want to train anyway? Pick a day above.</p></div>':'<div class="rest"><h2>Nothing planned</h2><p class="mute">Nothing is scheduled for this day. Exercises you miss show up in Pending.</p></div>';updateRings();return}
+  if(!plan.length){$("list").innerHTML=(typeof routine2Active==="function"&&routine2Active())?routine2Empty():PLAN?'<div class="rest"><h2>Rest day</h2><p class="mute">Want to train anyway? Pick a day above.</p></div>':'<div class="rest"><h2>Nothing planned</h2><p class="mute">Nothing is scheduled for this day. Exercises you miss show up in Pending.</p></div>';updateRings();return}
   const ids=plan.map(e=>e.id);
   const [c,p]=await Promise.all([
     PLAN?Promise.resolve({data:dayLogs}):db.from("sets").select("*").eq("day",day).in("exercise_id",ids),
@@ -281,10 +287,13 @@ $("save").onclick=async()=>{
   if(!rows.length){$("save").textContent="Nothing to save";return}
   $("save").textContent="Saving…";
   const {error}=await db.from("sets").upsert(rows,{onConflict:"user_id,day,exercise_id,set_no"});
-  const doneIds=new Set(rows.map(r=>r.exercise_id)),left=PLAN?0:plan.filter(e=>!e.pending&&!doneIds.has(e.id)).length;
+  const doneIds=new Set(rows.map(r=>r.exercise_id)),left=(PLAN||(typeof routine2Active==="function"&&routine2Active()))?0:plan.filter(e=>!e.pending&&!doneIds.has(e.id)).length;
   $("save").textContent=error?"Couldn’t save. Try again.":left?`Saved ✓ · ${left} unfinished go to Pending`:"Saved ✓";
-  if(!error&&!PLAN&&typeof cycleAfterSave==="function"){
+  if(!error&&!PLAN&&!(typeof routine2Active==="function"&&routine2Active())&&typeof cycleAfterSave==="function"){
     try{if(await cycleAfterSave())$("save").textContent="Saved ✓ · Cycle complete! A new mix starts tomorrow"}catch(e){}
+  }
+  if(!error&&typeof routine2Active==="function"&&routine2Active()){
+    try{if(await routine2AfterSave())$("save").textContent="Saved ✓ · Routine 2 complete! You can choose a routine again"}catch(e){}
   }
 };
 
@@ -448,9 +457,9 @@ function renderManage(){
   $("mlist").innerHTML=GROUPS.map(g=>{
     const l=EX.filter(e=>e.muscle_group===g);if(!l.length)return"";
     return `<h3 style="margin:18px 0 8px;color:${COL[g]}">${GN[g]} <span class="mute" style="font-size:15px">${l.length}</span></h3>
-      <div class="card" style="padding:4px 16px">${l.map(e=>`<div class="mrow ${e.active?"":"off"}" data-id="${e.id}" role="button" tabindex="0">
+      <div class="card" style="padding:4px 16px">${l.map(e=>`<div class="mrow ${e.active||(typeof isR2Name==="function"&&isR2Name(e.name))?"":"off"}" data-id="${e.id}" role="button" tabindex="0">
         <div class="thumb s">${pic(e)}</div><div><div style="font-weight:600">${esc(e.name)}</div>
-        <div class="meta" style="margin:0">${e.type} · ${e.sets} × ${esc(e.reps)}${e.active?"":" · hidden"}</div></div><span class="chev">›</span></div>`).join("")}</div>`;
+        <div class="meta" style="margin:0">${e.type} · ${e.sets} × ${esc(e.reps)}${e.active?"":(typeof isR2Name==="function"&&isR2Name(e.name)?" · routine 2":" · hidden")}</div></div><span class="chev">›</span></div>`).join("")}</div>`;
   }).join("");
 }
 $("mlist").addEventListener("click",ev=>{const r=ev.target.closest(".mrow");if(r)openEdit(+r.dataset.id)});
