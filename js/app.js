@@ -191,7 +191,7 @@ async function render(){
   $("title").textContent=day===today?"Today":d.toLocaleDateString("en-US",{weekday:"long"});
   $("sub").textContent=d.toLocaleDateString("en-US",{month:"long",day:"numeric"});
   let dayLogs=null;
-  $("pendWrap").classList.add("hide");$("rsel").classList.add("hide");
+  $("pendWrap").classList.add("hide");$("rchoose").classList.add("hide");$("rstat").classList.add("hide");$("wk").classList.remove("hide");
   if(PLAN){
     const r0=await db.from("sets").select("*").eq("day",day);
     if(day!==cur)return;
@@ -211,8 +211,8 @@ async function render(){
     if(day!==cur)return;
     if(cp){
       plan=cp.today.concat(cp.pending);
-      if(typeof routine1Info==="function")routine1Info(cp);
-      $("navl").textContent=cp.finished?"Cycle complete ✓ · a new mix starts tomorrow":`${cp.today.length} today · ${cp.pending.length} pending · cycle ${cp.done}/${cp.total}${cp.balance?` · ${cp.balance} to balance`:""}`;
+      if(typeof routine1Info==="function"&&routine1Info(cp))plan=[];          // cycle finished: show the two routine buttons
+      $("navl").textContent=(typeof awaitingChoice==="function"&&awaitingChoice())?"Choose your next routine":cp.waiting?"New mix starts tomorrow":cp.finished?"Cycle complete ✓":`${cp.today.length} today · ${cp.pending.length} pending · cycle ${cp.done}/${cp.total}${cp.balance?` · ${cp.balance} to balance`:""}`;
     }else{                                                                  // old date-based plan (before the first cycle, or SQL not run yet)
       plan=await planFor(day);
       if(day!==cur)return;
@@ -220,7 +220,7 @@ async function render(){
     }
   }
   $("list").innerHTML="";$("saveWrap").classList.add("hide");
-  if(!plan.length){$("list").innerHTML=(typeof routine2Active==="function"&&routine2Active())?routine2Empty():PLAN?'<div class="rest"><h2>Rest day</h2><p class="mute">Want to train anyway? Pick a day above.</p></div>':'<div class="rest"><h2>Nothing planned</h2><p class="mute">Nothing is scheduled for this day. Exercises you miss show up in Pending.</p></div>';updateRings();return}
+  if(!plan.length){$("list").innerHTML=(typeof routineEmpty==="function"&&routineEmpty())?routineEmpty():PLAN?'<div class="rest"><h2>Rest day</h2><p class="mute">Want to train anyway? Pick a day above.</p></div>':'<div class="rest"><h2>Nothing planned</h2><p class="mute">Nothing is scheduled for this day. Exercises you miss show up in Pending.</p></div>';updateRings();return}
   const ids=plan.map(e=>e.id);
   const [c,p]=await Promise.all([
     PLAN?Promise.resolve({data:dayLogs}):db.from("sets").select("*").eq("day",day).in("exercise_id",ids),
@@ -290,10 +290,10 @@ $("save").onclick=async()=>{
   const doneIds=new Set(rows.map(r=>r.exercise_id)),left=(PLAN||(typeof routine2Active==="function"&&routine2Active()))?0:plan.filter(e=>!e.pending&&!doneIds.has(e.id)).length;
   $("save").textContent=error?"Couldn’t save. Try again.":left?`Saved ✓ · ${left} unfinished go to Pending`:"Saved ✓";
   if(!error&&!PLAN&&!(typeof routine2Active==="function"&&routine2Active())&&typeof cycleAfterSave==="function"){
-    try{if(await cycleAfterSave())$("save").textContent="Saved ✓ · Cycle complete! A new mix starts tomorrow"}catch(e){}
+    try{if(await cycleAfterSave()){await render();return}}catch(e){}
   }
   if(!error&&typeof routine2Active==="function"&&routine2Active()){
-    try{if(await routine2AfterSave())$("save").textContent="Saved ✓ · Routine 2 complete! You can choose a routine again"}catch(e){}
+    try{if(await routine2AfterSave()){await render();return}}catch(e){}
   }
 };
 

@@ -96,6 +96,8 @@ async function planCycle(V){
   const cur=CYC[CYC.length-1];
   await ensureBase(cur);
   if(!logs){logs=await fetchLogs(cur.start_day,T);if(!logs)return null}
+  if(V===T&&cur.start_day>T)                              // the new mix was chosen and starts tomorrow
+    return {today:[],pending:[],total:reqIds(cur).length,done:0,balance:0,slot:-1,finished:false,waiting:true};
   const c=[...CYC].reverse().find(x=>x.start_day<=V);
   if(!c)return null;                                     // before the first cycle: old plan
   const slot=dayNum(V)-dayNum(c.start_day);

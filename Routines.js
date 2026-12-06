@@ -1,9 +1,11 @@
 /* ============ ROUTINE SELECTOR (standard / men's profile) ============
    Routine 1 = the 6-day rotation with Pending and balance (js/cycle.js).
    Routine 2 = the weekly routine below. Exercises that already exist in your list are reused (photo, notes and
-   history are kept); the missing ones are created once. A routine can only be switched once the current one is
-   finished (or hasn't been started yet).
-   Needs: app.js, cycle.js (fetchLogs, planCycle, CYC, historyCounts). */
+   history are kept); the missing ones are created once.
+   When a routine is finished (cycle complete / all 22 exercises done) the two buttons appear on the Workout
+   page: pick Routine 1 (a new mix) or Routine 2. While a routine is in progress only its exercises show.
+   If the previous routine finished today, the new one starts tomorrow so today's logs don't get mixed in.
+   Needs: app.js, cycle.js (fetchLogs, planCycle, CYC, historyCounts, loadCycles). */
 const ROUTINE2 = {
   weekdays: { 1: 0, 3: 1, 5: 2, 6: 3 },            // Mon, Wed, Fri, Sat → day index (Tue, Thu, Sun = rest)
   days: [
@@ -44,17 +46,17 @@ const n2=s=>String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,
 const r2Names=new Set(ROUTINE2.days.flatMap(d=>d.items.map(i=>n2(i.name))));
 const isR2Name=name=>r2Names.has(n2(name));
 const findEx=it=>EX.find(e=>n2(e.name)===n2(it.match||it.name));
-let MODE={ok:false,routine:1,started:null,prog:null},PICK2={},R2EMPTY="";
+let MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false},PICK2={},REMPTY="";
 const routine2Active=()=>!PLAN&&MODE.ok&&MODE.routine===2;
 
 /* ---------- state ---------- */
 async function loadMode(){
-  MODE={ok:false,routine:1,started:null,prog:null};PICK2={};
+  MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false};PICK2={};REMPTY="";
   if(PLAN)return;
-  const r=await db.from("workout_mode").select("*").limit(1);
-  if(r.error)return;                                   // table missing: selector stays hidden, app works as before
+  const q=await db.from("workout_mode").select("*").limit(1);
+  if(q.error)return;                                   // table missing: no selector, app works as before
   MODE.ok=true;
-  if(r.data&&r.data[0]){MODE.routine=r.data[0].routine;MODE.started=r.data[0].started_day}
+  if(q.data&&q.data[0]){MODE.routine=q.data[0].routine;MODE.started=q.data[0].started_day}
   if(MODE.routine===2){if(!MODE.started)MODE.started=todayStr();await ensureRoutine2()}
 }
 /* reuse what exists, create only what is missing (routine-2-only exercises stay out of Routine 1's rotation) */
@@ -62,8 +64,8 @@ async function ensureRoutine2(){
   const missing=[];
   ROUTINE2.days.forEach(d=>d.items.forEach(it=>{if(!findEx(it)&&!missing.some(m=>m.name===it.name))missing.push(it)}));
   if(!missing.length)return true;
-  const r=await db.from("exercises").insert(missing.map(it=>({name:it.name,muscle_group:it.group,type:it.type,sets:it.sets,reps:it.reps,default_weight:0,instructions:it.tip||null,active:false})));
-  if(r.error)return false;
+  const q=await db.from("exercises").insert(missing.map(it=>({name:it.name,muscle_group:it.group,type:it.type,sets:it.sets,reps:it.reps,default_weight:0,instructions:it.tip||null,active:false})));
+  if(q.error)return false;
   return await loadEx();
 }
 const r2Items=i=>ROUTINE2.days[i].items.map(it=>{const e=findEx(it);return e&&{...e,sets:it.sets,reps:it.reps}}).filter(Boolean);
@@ -71,80 +73,97 @@ const r2Items=i=>ROUTINE2.days[i].items.map(it=>{const e=findEx(it);return e&&{.
 /* progress of the current round: exercises logged since it started */
 async function r2Progress(){
   const ids=[...new Set(ROUTINE2.days.flatMap(d=>d.items.map(it=>{const e=findEx(it);return e&&e.id}).filter(Boolean)))];
-  const logs=(await fetchLogs(MODE.started||todayStr(),todayStr()))||[],seen=new Set(logs.map(s=>s.exercise_id));
-  const dayDone=ROUTINE2.days.map(d=>d.items.every(it=>{const e=findEx(it);return !e||seen.has(e.id)}));
-  const done=ids.filter(id=>seen.has(id)).length;
-  return {total:ids.length,done,dayDone,complete:ids.length>0&&done===ids.length};
+  const logs=(await fetchLogs(MODE.started||todayStr(),todayStr()))||[],first={};
+  logs.forEach(s=>{if(!(s.exercise_id in first)||s.day<first[s.exercise_id])first[s.exercise_id]=s.day});
+  const dayDone=ROUTINE2.days.map(d=>d.items.every(it=>{const e=findEx(it);return !e||(e.id in first)}));
+  const done=ids.filter(id=>id in first).length,complete=ids.length>0&&done===ids.length;
+  return {total:ids.length,done,dayDone,complete,lastDay:complete?ids.map(id=>first[id]).reduce((a,b)=>a>b?a:b):null};
 }
 
-/* ---------- selector ---------- */
-function paintSelector(){
-  const box=$("rsel");
-  if(PLAN||!MODE.ok){box.classList.add("hide");return}
-  box.classList.remove("hide");
-  const p=MODE.prog,locked=!!(p&&p.done>0&&!p.complete);
-  [...$("rseg").children].forEach(b=>{const n=+b.dataset.r;b.classList.toggle("on",n===MODE.routine);b.classList.toggle("lock",n!==MODE.routine&&locked)});
-  const prog=p?` · ${p.done}/${p.total} done`:"";
-  $("rhint").textContent=MODE.routine===1?`Routine 1 · 6-day rotation${prog}${locked?" · finish it to switch":""}`
-    :p&&p.complete?"Routine 2 complete! Pick Routine 1 or Routine 2 to start again.":`Routine 2 · weekly routine${prog}${locked?" · finish it to switch":""}`;
+/* ---------- when does the next routine start? ---------- */
+function effStart(){
+  const T=todayStr(),prevFin=CYC&&[...CYC].reverse().find(c=>c.finished_day);
+  const finishedToday=(MODE.routine===2&&MODE.prog&&MODE.prog.complete&&MODE.prog.lastDay===T)||(MODE.routine===1&&prevFin&&prevFin.finished_day===T);
+  return finishedToday?addDays(T,1):T;
 }
-function routine1Info(cp){MODE.prog={done:cp.done,total:cp.total,complete:false};paintSelector()}
 
+/* ---------- screen ---------- */
+const awaitingChoice=()=>!!(MODE.ok&&!PLAN&&(MODE.awaiting||MODE.force));
+function paintRoutineUI(){
+  const ch=$("rchoose"),st=$("rstat");
+  if(PLAN||!MODE.ok){ch.classList.add("hide");st.classList.add("hide");$("wk").classList.remove("hide");return}
+  const aw=awaitingChoice(),p=MODE.prog;
+  ch.classList.toggle("hide",!aw);$("wk").classList.toggle("hide",aw);
+  if(aw){
+    const eff=effStart(),later=eff>todayStr();
+    $("rchead").textContent=MODE.complete?(MODE.routine===2?"Routine 2 complete ✓":"Cycle complete ✓"):"Choose your routine";
+    $("rcmsg").textContent=`Pick what you'll do next${later?". It starts tomorrow":""}.`;
+    st.classList.add("hide");$("saveWrap").classList.add("hide");return;
+  }
+  st.classList.remove("hide");
+  st.innerHTML=(MODE.routine===1?"Routine 1 · 6-day rotation":"Routine 2 · weekly routine")+(p?` · ${p.done}/${p.total} done`:"")+(p&&p.done===0?' · <a id="rchg">Change</a>':"");
+}
+/* Routine 1: called by render() with the cycle info; returns true when the two buttons must be shown instead */
+function routine1Info(cp){
+  MODE.prog={done:cp.done,total:cp.total,complete:false};REMPTY="";
+  const cur=CYC&&CYC[CYC.length-1],prevFin=CYC&&[...CYC].reverse().find(c=>c.finished_day&&c!==cur);
+  MODE.awaiting=!!(MODE.ok&&MODE.routine===1&&cur&&prevFin&&!cur.finished_day&&cp.done===0&&!(MODE.started&&MODE.started>=cur.start_day));
+  MODE.complete=MODE.awaiting;
+  if(cp.waiting&&!MODE.awaiting)REMPTY='<div class="rest"><h2>New mix starts tomorrow</h2><p class="mute">Rest up. Your new routine begins tomorrow.</p></div>';
+  paintRoutineUI();
+  return awaitingChoice();
+}
 async function planRoutine2(day){
-  const p=await r2Progress();MODE.prog=p;paintSelector();
-  R2EMPTY="";
+  const T=todayStr(),p=await r2Progress();MODE.prog=p;MODE.complete=false;REMPTY="";
   if(p.complete){
-    $("dpick").classList.add("hide");
-    R2EMPTY='<div class="rest"><h2>Routine 2 complete ✓</h2><p class="mute">Choose Routine 1 or Routine 2 above to continue.</p></div>';
+    MODE.awaiting=true;MODE.complete=true;paintRoutineUI();$("dpick").classList.add("hide");
     return {plan:[],label:"Routine 2 complete ✓"};
+  }
+  MODE.awaiting=false;paintRoutineUI();
+  if(MODE.started>T){
+    REMPTY='<div class="rest"><h2>Routine 2 starts tomorrow</h2><p class="mute">Rest up. Your first day is tomorrow.</p></div>';
+    $("dpick").classList.add("hide");
+    return {plan:[],label:"Routine 2 starts tomorrow"};
   }
   let di=PICK2[day];
   if(di===undefined)di=ROUTINE2.weekdays[new Date(day+"T12:00:00").getDay()];
   $("dpick").innerHTML=ROUTINE2.days.map((d,i)=>`<button data-i="${i}" class="${i===di?"on":""}">Day ${i+1}${p.dayDone[i]?" ✓":""}</button>`).join("");
   $("dpick").classList.remove("hide");
   if(di===undefined){
-    R2EMPTY='<div class="rest"><h2>Rest day</h2><p class="mute">Recovery day. Want to train anyway? Pick a day above.</p></div>';
+    REMPTY='<div class="rest"><h2>Rest day</h2><p class="mute">Recovery day. Want to train anyway? Pick a day above.</p></div>';
     return {plan:[],label:`Rest day · ${p.done}/${p.total} done`};
   }
   return {plan:r2Items(di),label:`Day ${di+1} · ${ROUTINE2.days[di].title} · ${p.done}/${p.total} done`};
 }
-const routine2Empty=()=>R2EMPTY;
+const routineEmpty=()=>REMPTY;
 function dayPick2(i){if(!routine2Active())return false;PICK2[cur]=i;return true}
-
-/* after saving in Routine 2: did that finish the round? */
+/* after saving: did that finish the round? */
 async function routine2AfterSave(){
   if(!routine2Active())return false;
-  const p=await r2Progress();MODE.prog=p;paintSelector();return p.complete;
+  const p=await r2Progress();MODE.prog=p;return p.complete;
 }
 
-/* ---------- switching ---------- */
-async function refreshProg(){
-  if(MODE.routine===2){MODE.prog=await r2Progress()}
-  else{const cp=await planCycle(todayStr());if(cp)MODE.prog={done:cp.done,total:cp.total,complete:false}}
-}
-/* coming back to Routine 1: restart its (untouched) cycle today so old days don't show up as pending */
-async function rebaseCycle(){
-  if(typeof CYC==="undefined"||!CYC||!CYC.length)return;
-  const cur=CYC[CYC.length-1],T=todayStr();
-  if(cur.finished_day||cur.start_day>=T)return;
-  const b=await historyCounts(T);
-  const r=await db.from("workout_cycles").update({start_day:T,...(b?{base_counts:b}:{})}).eq("id",cur.id);
-  if(!r.error){cur.start_day=T;if(b)cur.base_counts=b}
+/* ---------- choosing ---------- */
+/* Routine 1: the (untouched) open cycle gets a brand-new mix and starts on the chosen day */
+async function newMixCycle(eff){
+  if(CYC===null)await loadCycles();
+  if(!CYC||!CYC.length)return;
+  const cur=CYC[CYC.length-1];if(cur.finished_day)return;
+  const prevFin=[...CYC].reverse().find(c=>c.finished_day&&c!==cur);
+  const prev=(prevFin||cur).layout.map(l=>l.map(id=>({id})));
+  const layout=dealCycle(Math.floor(Math.random()*1e9),prev).map(l=>l.map(e=>e.id));
+  const b=await historyCounts(eff);
+  const q=await db.from("workout_cycles").update({start_day:eff,layout,...(b?{base_counts:b}:{})}).eq("id",cur.id);
+  if(!q.error){cur.start_day=eff;cur.layout=layout;if(b)cur.base_counts=b}
 }
 async function startRoutine(n){
+  const eff=effStart();
   if(n===2&&!(await ensureRoutine2())){alert("Couldn’t create the new exercises. Did you run the routine SQL in Supabase?");return}
-  if(n===1)await rebaseCycle();
-  const {error}=await db.from("workout_mode").upsert({user_id:user.id,routine:n,started_day:todayStr()},{onConflict:"user_id"});
+  if(n===1)await newMixCycle(eff);
+  const {error}=await db.from("workout_mode").upsert({user_id:user.id,routine:n,started_day:eff},{onConflict:"user_id"});
   if(error){alert("Couldn’t save your choice. Did you run the routine SQL in Supabase?");return}
-  MODE.routine=n;MODE.started=todayStr();MODE.prog=null;PICK2={};TM={};
+  MODE.routine=n;MODE.started=eff;MODE.prog=null;MODE.force=false;MODE.awaiting=false;MODE.complete=false;PICK2={};TM={};
   render();
 }
-$("rseg").addEventListener("click",async ev=>{
-  const b=ev.target.closest("button");if(!b||!MODE.ok)return;
-  const n=+b.dataset.r;
-  await refreshProg();
-  const p=MODE.prog,locked=!!(p&&p.done>0&&!p.complete);
-  if(n===MODE.routine){if(n===2&&p&&p.complete)await startRoutine(2);return}   // Routine 2 finished: tap it again for a new round
-  if(locked){alert(`Finish your current routine first (${p.done}/${p.total} done). Then you can switch.`);paintSelector();return}
-  await startRoutine(n);
-});
+$("rchoose").addEventListener("click",ev=>{const b=ev.target.closest(".rbtn");if(b&&MODE.ok)startRoutine(+b.dataset.r)});
+$("rstat").addEventListener("click",ev=>{if(ev.target.closest("#rchg")){MODE.force=true;render()}});   // only offered while nothing has been done yet

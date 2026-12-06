@@ -6,7 +6,7 @@
 <title>Gym</title>
 <script>try{var t=localStorage.getItem("gymTheme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<link rel="stylesheet" href="css/styles.css?v=13">
+<link rel="stylesheet" href="css/styles.css?v=14">
 
 </head>
 
@@ -30,10 +30,13 @@
   </div>
 
   <section id="v1">
-    <div id="rsel" class="hide">
-      <div class="seg" id="rseg"><button data-r="1" class="on">Routine 1</button><button data-r="2">Routine 2</button></div>
-      <div class="meta" id="rhint" style="margin:6px 0 0"></div>
+    <div id="rchoose" class="card hide" style="margin-top:12px">
+      <h2 id="rchead" style="margin:0 0 4px">Choose your routine</h2>
+      <p class="meta" id="rcmsg" style="margin:0 0 12px"></p>
+      <button class="rbtn" data-r="1"><b>Routine 1</b><span>6-day rotation · a new mix of all your exercises</span></button>
+      <button class="rbtn" data-r="2"><b>Routine 2</b><span>Weekly routine · chest, back, upper body &amp; cardio</span></button>
     </div>
+    <div class="meta" id="rstat" style="margin:10px 0 0"></div>
     <div class="nav"><button id="prev" aria-label="Previous day">‹</button><span class="mute" id="navl"></span><button id="next" aria-label="Next day">›</button></div>
     <button class="banner hide" id="bwbanner">Weekly weigh-in is due. Tap to log it ›</button>
     <div class="seg hide" id="dpick" style="margin-top:12px"></div>
@@ -181,11 +184,11 @@
 
 <script src="js/config.js?v=6"></script>
 <script src="js/plans.js?v=8"></script>
-<script src="js/app.js?v=13"></script>
+<script src="js/app.js?v=14"></script>
 <script src="js/food.js?v=6"></script>
 <script src="js/deficit.js?v=8"></script>
-<script src="js/cycle.js?v=12"></script>
-<script src="js/routines.js?v=13"></script>
+<script src="js/cycle.js?v=14"></script>
+<script src="js/routines.js?v=14"></script>
 
 </body>
 </html>
