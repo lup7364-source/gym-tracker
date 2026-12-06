@@ -46,15 +46,16 @@ const n2=s=>String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,
 const r2Names=new Set(ROUTINE2.days.flatMap(d=>d.items.map(i=>n2(i.name))));
 const isR2Name=name=>r2Names.has(n2(name));
 const findEx=it=>EX.find(e=>n2(e.name)===n2(it.match||it.name));
-let MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false},PICK2={},REMPTY="";
+const RESET_DAY="1970-01-01";   // started_day = this means "cycle restarted: the next routine must be chosen"
+let MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false,error:false},PICK2={},REMPTY="";
 const routine2Active=()=>!PLAN&&MODE.ok&&MODE.routine===2;
 
 /* ---------- state ---------- */
 async function loadMode(){
-  MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false};PICK2={};REMPTY="";
+  MODE={ok:false,routine:1,started:null,prog:null,awaiting:false,force:false,complete:false,error:false};PICK2={};REMPTY="";
   if(PLAN)return;
   const q=await db.from("workout_mode").select("*").limit(1);
-  if(q.error)return;                                   // table missing: no selector, app works as before
+  if(q.error){MODE.error=true;return}                                   // table missing: no selector, app works as before
   MODE.ok=true;
   if(q.data&&q.data[0]){MODE.routine=q.data[0].routine;MODE.started=q.data[0].started_day}
   if(MODE.routine===2){if(!MODE.started)MODE.started=todayStr();await ensureRoutine2()}
@@ -91,7 +92,12 @@ function effStart(){
 const awaitingChoice=()=>!!(MODE.ok&&!PLAN&&(MODE.awaiting||MODE.force));
 function paintRoutineUI(){
   const ch=$("rchoose"),st=$("rstat");
-  if(PLAN||!MODE.ok){ch.classList.add("hide");st.classList.add("hide");$("wk").classList.remove("hide");return}
+  if(PLAN){ch.classList.add("hide");st.classList.add("hide");$("wk").classList.remove("hide");return}
+  if(!MODE.ok){
+    ch.classList.add("hide");$("wk").classList.remove("hide");
+    if(MODE.error){st.classList.remove("hide");st.textContent="Routine selection is off. Run the workout_mode SQL in Supabase, then reload."}else st.classList.add("hide");
+    return;
+  }
   const aw=awaitingChoice(),p=MODE.prog;
   ch.classList.toggle("hide",!aw);$("wk").classList.toggle("hide",aw);
   if(aw){
@@ -101,19 +107,24 @@ function paintRoutineUI(){
     st.classList.add("hide");$("saveWrap").classList.add("hide");return;
   }
   st.classList.remove("hide");
-  st.innerHTML=(MODE.routine===1?"Routine 1 · 6-day rotation":"Routine 2 · weekly routine")+(p?` · ${p.done}/${p.total} done`:"")+(p&&p.done===0?' · <a id="rchg">Change</a>':"");
+  st.innerHTML=(MODE.routine===1?"Routine 1 · 6-day rotation":"Routine 2 · weekly routine")+(p?` · ${p.done}/${p.total} done`:"")+(p&&p.done===0?' · <a id="rchg">Change</a>':"")+' · <a id="rrst">Restart</a>';
 }
 /* Routine 1: called by render() with the cycle info; returns true when the two buttons must be shown instead */
 function routine1Info(cp){
   MODE.prog={done:cp.done,total:cp.total,complete:false};REMPTY="";
   const cur=CYC&&CYC[CYC.length-1],prevFin=CYC&&[...CYC].reverse().find(c=>c.finished_day&&c!==cur);
-  MODE.awaiting=!!(MODE.ok&&MODE.routine===1&&cur&&prevFin&&!cur.finished_day&&cp.done===0&&!(MODE.started&&MODE.started>=cur.start_day));
-  MODE.complete=MODE.awaiting;
+  const reset=MODE.started===RESET_DAY;
+  MODE.awaiting=!!(MODE.ok&&MODE.routine===1&&cur&&!cur.finished_day&&(reset||(prevFin&&cp.done===0&&!(MODE.started&&MODE.started>=cur.start_day))));
+  MODE.complete=MODE.awaiting&&!reset;
   if(cp.waiting&&!MODE.awaiting)REMPTY='<div class="rest"><h2>New mix starts tomorrow</h2><p class="mute">Rest up. Your new routine begins tomorrow.</p></div>';
   paintRoutineUI();
   return awaitingChoice();
 }
 async function planRoutine2(day){
+  if(MODE.started===RESET_DAY){                                  // restarted: choose again
+    MODE.awaiting=true;MODE.complete=false;MODE.prog=null;REMPTY="";paintRoutineUI();$("dpick").classList.add("hide");
+    return {plan:[],label:"Choose your next routine"};
+  }
   const T=todayStr(),p=await r2Progress();MODE.prog=p;MODE.complete=false;REMPTY="";
   if(p.complete){
     MODE.awaiting=true;MODE.complete=true;paintRoutineUI();$("dpick").classList.add("hide");
@@ -165,5 +176,33 @@ async function startRoutine(n){
   MODE.routine=n;MODE.started=eff;MODE.prog=null;MODE.force=false;MODE.awaiting=false;MODE.complete=false;PICK2={};TM={};
   render();
 }
+/* Restart: drop the current cycle / round (logged weights stay) and pick a new routine that starts today */
+async function restartRoutine(){
+  if(!MODE.ok)return;
+  if(!confirm("Restart your routine?\n\nThe exercises you haven’t done yet are dropped, your logged weights stay, and you’ll pick a new routine that starts today."))return;
+  const T=todayStr();
+  if(MODE.routine===1){
+    if(CYC===null)await loadCycles();
+    const cur=CYC&&CYC[CYC.length-1];
+    if(cur&&!cur.finished_day){
+      const mix=()=>dealCycle(Math.floor(Math.random()*1e9),cur.layout.map(l=>l.map(id=>({id})))).map(l=>l.map(e=>e.id));
+      if(cur.start_day>=T){                                       // cycle began today (or later): just give it a new mix
+        const layout=mix(),b=await historyCounts(T),q=await db.from("workout_cycles").update({layout,...(b?{base_counts:b}:{})}).eq("id",cur.id);
+        if(!q.error){cur.layout=layout;if(b)cur.base_counts=b}
+      }else{                                                      // close it yesterday and open a fresh one today
+        const fin=addDays(T,-1);
+        await db.from("workout_cycles").update({finished_day:fin}).eq("id",cur.id);cur.finished_day=fin;
+        await addCycle(T,mix(),await historyCounts(T));
+      }
+    }
+  }
+  const {error}=await db.from("workout_mode").upsert({user_id:user.id,routine:MODE.routine,started_day:RESET_DAY},{onConflict:"user_id"});
+  if(error){alert("Couldn’t restart. Did you run the routine SQL in Supabase?");return}
+  MODE.started=RESET_DAY;MODE.force=false;MODE.prog=null;TM={};
+  render();
+}
 $("rchoose").addEventListener("click",ev=>{const b=ev.target.closest(".rbtn");if(b&&MODE.ok)startRoutine(+b.dataset.r)});
-$("rstat").addEventListener("click",ev=>{if(ev.target.closest("#rchg")){MODE.force=true;render()}});   // only offered while nothing has been done yet
+$("rstat").addEventListener("click",ev=>{
+  if(ev.target.closest("#rchg")){MODE.force=true;render()}          // only offered while nothing has been done yet
+  else if(ev.target.closest("#rrst"))restartRoutine();
+});

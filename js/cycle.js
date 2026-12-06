@@ -84,6 +84,12 @@ async function planCycle(V){
   if(CYC===null&&!(await loadCycles()))return null;
   if(!CYC.length)await createFirst();
   if(!CYC.length)return null;
+  const last=CYC[CYC.length-1];
+  if(last.finished_day){                                   // safety: always keep one open cycle
+    const nl=dealCycle(Math.floor(Math.random()*1e9),last.layout.map(l=>l.map(id=>({id})))).map(l=>l.map(e=>e.id));
+    await addCycle(addDays(last.finished_day,1),nl,await historyCounts(addDays(last.finished_day,1)));
+    if(CYC[CYC.length-1].finished_day)return null;
+  }
   const T=todayStr();
   let logs=null;
   for(let i=0;i<4;i++){                                  // close finished cycles (normally 0 or 1)
